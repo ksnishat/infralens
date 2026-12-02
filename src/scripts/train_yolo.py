@@ -86,6 +86,44 @@ def _default_data_yaml() -> str:
     return "data/gold/yolo_dataset.yaml"
 
 
+def _val_map50(weights: Path, data_yaml: str) -> float:
+    """mAP50 of ``weights`` on the validation split, with the evaluation settings."""
+    from ultralytics import YOLO
+
+    metrics = YOLO(str(weights)).val(
+        data=data_yaml, split="val", conf=0.001, iou=0.6, plots=False, verbose=False
+    )
+    return float(metrics.box.map50)
+
+
+def _should_publish(
+    candidate: Path, serving: Path, data_yaml: str, force: bool = False
+) -> bool:
+    """Publish only weights that beat the ones being served.
+
+    Publishing used to be an unconditional copy. A 10-epoch YOLOv8n smoke-test
+    retrain (mAP50 0.38) overwrote the 40-epoch YOLOv8s (0.42) the README
+    describes, and nothing noticed. Both checkpoints are now scored on the same
+    validation split before the copy.
+    """
+    if force or not serving.exists():
+        return True
+    try:
+        served = _val_map50(serving, data_yaml)
+    except Exception as e:  # noqa: BLE001 - an unreadable model should be replaced
+        print(f"Served weights at {serving} could not be evaluated ({e}); replacing them")
+        return True
+    new = _val_map50(candidate, data_yaml)
+    if new > served:
+        print(f"New weights mAP50 {new:.4f} > served {served:.4f}; publishing")
+        return True
+    print(
+        f"Keeping served weights: mAP50 {served:.4f} >= new {new:.4f}. "
+        "Set INFRALENS_FORCE_PUBLISH=1 to publish anyway."
+    )
+    return False
+
+
 def train_yolo(
     data_yaml: Optional[str] = None,
     epochs: int = 100,
@@ -93,6 +131,8 @@ def train_yolo(
     imgsz: int = 640,
     project_name: str = "infralens_rust_detection",
     run_name: Optional[str] = None,
+    base_model: Optional[str] = None,
+    force_publish: Optional[bool] = None,
 ):
     """Train YOLOv8 model with MLflow tracking.
 
@@ -104,7 +144,15 @@ def train_yolo(
         imgsz: Image size for training
         project_name: MLflow experiment name
         run_name: Optional run name
+        base_model: Pretrained checkpoint to fine-tune. Defaults to
+            ``INFRALENS_BASE_MODEL`` or ``yolov8s.pt``, the model the README
+            reports. It used to be hardcoded to ``yolov8n.pt``.
+        force_publish: Publish even if the served weights score higher.
+            Defaults to ``INFRALENS_FORCE_PUBLISH=1``.
     """
+    base_model = base_model or os.getenv("INFRALENS_BASE_MODEL", "yolov8s.pt")
+    if force_publish is None:
+        force_publish = os.getenv("INFRALENS_FORCE_PUBLISH", "") == "1"
     data_yaml = data_yaml or _default_data_yaml()
     from ultralytics import YOLO
 
@@ -123,11 +171,12 @@ def train_yolo(
             "batch_size": batch_size,
             "imgsz": imgsz,
             "data_yaml": data_yaml,
+            "base_model": base_model,
         })
 
         # 3. Initialize model
-        model = YOLO("yolov8n.pt")  # Start from pretrained COCO weights
-        print(f"Training YOLOv8 for {epochs} epochs...")
+        model = YOLO(base_model)  # Start from pretrained COCO weights
+        print(f"Training {base_model} for {epochs} epochs...")
 
         # 4. Train
         results = model.train(
@@ -194,12 +243,17 @@ def train_yolo(
             # MODEL_PATH. Every component was green and the retrain had no
             # effect. The copy is what closes the loop; the reload task that
             # follows only re-reads whatever is at MODEL_PATH.
+            #
+            # The copy only happens when the new weights beat the served ones
+            # (see _should_publish), so a short smoke-test retrain cannot
+            # replace a better model.
             serving_path = os.getenv("MODEL_PATH", "src/ai_models/rust_v8s_best.pt")
             try:
                 serving = Path(serving_path)
-                serving.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(best_model_path, serving)
-                print(f"Published new weights to {serving}")
+                if _should_publish(best_model_path, serving, data_yaml, force_publish):
+                    serving.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(best_model_path, serving)
+                    print(f"Published new weights to {serving}")
             except Exception as e:  # noqa: BLE001 - must not fail a good run
                 print(f"WARNING: could not publish weights to {serving_path}: {e}")
 
@@ -238,6 +292,12 @@ if __name__ == "__main__":
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--project-name", default="infralens_rust_detection")
     parser.add_argument("--run-name", default=None)
+    parser.add_argument("--base-model", default=None, help="Default: yolov8s.pt")
+    parser.add_argument(
+        "--force-publish",
+        action="store_true",
+        help="Publish to MODEL_PATH even if the served weights score higher",
+    )
     args = parser.parse_args()
 
     train_yolo(
@@ -247,4 +307,6 @@ if __name__ == "__main__":
         imgsz=args.imgsz,
         project_name=args.project_name,
         run_name=args.run_name,
+        base_model=args.base_model,
+        force_publish=args.force_publish or None,
     )

@@ -30,7 +30,7 @@ def retrain_model(**context):
     model_dir = os.getenv("INFRALENS_MODEL_DIR", "/opt/airflow/models")
     result = train_yolo(
         data_yaml=os.getenv("INFRALENS_DATA_YAML", "/opt/airflow/dataset/data.yaml"),
-        epochs=int(os.getenv("INFRALENS_EPOCHS", "10")),
+        epochs=int(os.getenv("INFRALENS_EPOCHS", "40")),
         project_name=os.getenv("INFRALENS_EXPERIMENT", "infralens_rust_detection"),
         run_name=f"scheduled_{context['ds']}",
     )

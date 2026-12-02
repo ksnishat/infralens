@@ -20,7 +20,7 @@
 
 ---
 
-**At a glance** — mAP50 **0.421** · 162 unit tests · 13 CI jobs · YOLOv8s + shadow A/B + local LLM reports
+**At a glance** — mAP50 **0.422** validation / **0.251** test · 169 unit tests · 13 CI jobs · YOLOv8s + shadow A/B + local LLM reports
 
 ### What it does
 
@@ -89,7 +89,9 @@ sequenceDiagram
 
 ### Verified results
 
-Reproduced locally on an NVIDIA RTX 3050 Ti (4 GB) with Ultralytics 8.4.
+Measured on the served weights (`src/ai_models/rust_v8s_best.pt`) with
+`python src/scripts/evaluate.py` (conf 0.001, IoU 0.6), which writes
+`evaluation_results.json`.
 
 | Metric | Value |
 |--------|-------|
@@ -97,15 +99,27 @@ Reproduced locally on an NVIDIA RTX 3050 Ti (4 GB) with Ultralytics 8.4.
 | Images | 40 train / 15 valid / 15 test |
 | Base model | YOLOv8s (detection) |
 | Epochs | 40 (GPU) |
-| Precision | 1.00 |
-| Recall | 0.294 |
-| **mAP50** | **0.421** |
-| mAP50-95 | 0.257 |
+| | Validation (15 images) | Test (15 images) |
+|---|---|---|
+| Precision | 0.886 | 0.947 |
+| Recall | 0.333 | 0.176 |
+| **mAP50** | **0.422** | **0.251** |
+| mAP50-95 | 0.259 | 0.153 |
+
+The validation split chose the best checkpoint during training, so the **test**
+column is the held-out estimate.
+
 The dataset is deliberately small (40 training images), so recall and mAP are
-low. This is a data-volume limitation, not a pipeline defect. The reported
-precision of 1.00 with 0.294 recall means the model is conservative — it only
-flags corrosion it is confident about. Scaling to a few hundred annotated
-images is the single highest-value next step.
+low. This is a data-volume limitation, not a pipeline defect. High precision
+with low recall (0.947 / 0.176 on test) means the model is conservative: it only
+flags corrosion it is confident about and misses most of the rest. With 15 test
+images, these numbers move a lot with each image. Scaling to a few hundred
+annotated images is the single highest-value next step.
+
+Retraining publishes new weights only when their validation mAP50 beats the
+served weights (`INFRALENS_FORCE_PUBLISH=1` overrides). Before that check, a
+10-epoch YOLOv8n smoke-test retrain (validation mAP50 0.382) silently replaced
+this 40-epoch YOLOv8s.
 
 ### Why this matters in Germany
 
@@ -172,13 +186,13 @@ systems are *production-shaped*, not production-grade.
 
 | | |
 |---|---|
-| Unit tests | **162** (8 integration tests run against the live stack) |
+| Unit tests | **169** (8 integration tests run against the live stack) |
 | CI jobs | **13**: 3.10 + 3.11 matrix, ruff, mypy, Bandit, pip-audit, Trivy SARIF, Terraform validate, Docker build-and-serve, Helm deploy to kind, README-count check |
 
 ## Roadmap
 
-1. **More annotated data.** Training used 40 images and gives recall 0.294 at
-   precision 1.00. Annotating a few hundred images is the highest-value change,
+1. **More annotated data.** Training used 40 images and gives test recall 0.176
+   at precision 0.947. Annotating a few hundred images is the highest-value change,
    scored on the same test split.
 2. **Ground the safety reports.** The LLM report summarises the detections but
    is not checked against them. Apply the number-grounding check used in
